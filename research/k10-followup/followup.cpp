@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include <type_traits>
+#include <random>
 
 template<class T> bool close(T a,T b) {
   if(std::isnan(b)) return std::isnan(a);
@@ -19,7 +20,7 @@ template<class T> bool close(T a,T b) {
   return std::abs(a-b)<=std::max(T(128)*std::numeric_limits<T>::epsilon()*std::abs(b),
                                 T(2)*std::numeric_limits<T>::denorm_min());
 }
-template<class T> void correctness() {
+template<class T> void correctness(bool boundary=false) {
   using Z=Kokkos::complex<T>; using Exec=Kokkos::DefaultExecutionSpace;
   const T e=std::numeric_limits<T>::epsilon();
   const T huge=std::numeric_limits<T>::max()/T(4);
@@ -33,6 +34,18 @@ template<class T> void correctness() {
     T m=std::ldexp(T(1),std::numeric_limits<T>::min_exponent+
           (std::numeric_limits<T>::max_exponent-std::numeric_limits<T>::min_exponent-2)*j/11);
     in.emplace_back(m,m/T(2)); in.emplace_back(-m,m/T(2)); in.emplace_back(m,-m/T(2));
+  }
+  if(boundary) {
+    in.clear();
+    const T lo=T(0.125), hi=T(8), inf=std::numeric_limits<T>::infinity();
+    const T points[]={std::nextafter(lo,T(0)),lo,std::nextafter(lo,inf),
+        std::nextafter(hi,T(0)),hi,std::nextafter(hi,inf),T(0.25),T(1),T(2)};
+    for(T x:points) for(T y:points) for(int sx:{-1,1}) for(int sy:{-1,1})
+      in.emplace_back(T(sx)*x,T(sy)*y);
+    std::mt19937 rng(9821);
+    std::uniform_real_distribution<T> mag(lo,hi);
+    for(int k=0;k<4096;++k)
+      in.emplace_back((k&1?-T(1):T(1))*mag(rng),(k&2?-T(1):T(1))*mag(rng));
   }
   Kokkos::View<Z*,typename Exec::memory_space> input("input",in.size());
   Kokkos::View<Z**,typename Exec::memory_space> output("output",in.size(),3);
@@ -98,6 +111,7 @@ int main(int argc,char** argv){
   Kokkos::initialize();
   std::cout<<std::setprecision(17);
   if(argc==2 && std::string(argv[1])=="correct") {correctness<float>();correctness<double>();}
+  else if(argc==2 && std::string(argv[1])=="boundary") {correctness<float>(true);correctness<double>(true);}
   else if(argc==2 && std::string(argv[1])=="bench") {
     for(auto mode:{"complex","real","mixed","branch"}){benchmark<float>(mode);benchmark<double>(mode);}
   } else { Kokkos::finalize(); return 2; }

@@ -32,19 +32,21 @@ jobs:
           cmake -S kokkos-source -B build/kokkos -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install" -DKokkos_ENABLE_SERIAL=ON -DKokkos_ENABLE_OPENMP=${{ matrix.backend == 'OpenMP' && 'ON' || 'OFF' }} -DKokkos_ENABLE_TESTS=OFF -DKokkos_ENABLE_EXAMPLES=OFF
           cmake --build build/kokkos --parallel 4
           cmake --install build/kokkos
-      - name: Compile three variants against identical library
+      - name: Compile four variants against identical library
         run: |
           set -euo pipefail
           mkdir -p evidence
           header=$(find "$GITHUB_WORKSPACE/install" -name Kokkos_Complex.hpp -type f)
           test -f "$header"
-          for v in baseline A B; do
+          for v in baseline A B C; do
             git -C kokkos-source restore core/src/Kokkos_Complex.hpp
             case "$v" in
               A) git -C kokkos-source apply --check ../research/k10/asinh-candidate.patch
                  git -C kokkos-source apply ../research/k10/asinh-candidate.patch ;;
               B) git -C kokkos-source apply --check ../research/k10-followup/asinh-b.patch
                  git -C kokkos-source apply ../research/k10-followup/asinh-b.patch ;;
+              C) git -C kokkos-source apply --check ../research/k10-followup/asinh-c.patch
+                 git -C kokkos-source apply ../research/k10-followup/asinh-c.patch ;;
             esac
             git -C kokkos-source diff --check
             cp kokkos-source/core/src/Kokkos_Complex.hpp "$header"
@@ -52,11 +54,13 @@ jobs:
             cmake --build "build/$v" --parallel 4
             "build/$v/k10_followup" correct >"evidence/$v-correct.log"
             grep '^CORRECT ' "evidence/$v-correct.log"
+            "build/$v/k10_followup" boundary >"evidence/$v-boundary.log"
+            grep '^CORRECT ' "evidence/$v-boundary.log"
           done
       - name: Paired benchmarks in alternating order
         run: |
           set -euo pipefail
-          for order in 'baseline A B' 'B A baseline'; do
+          for order in 'baseline A B C' 'C B A baseline'; do
             for v in $order; do
               "build/$v/k10_followup" bench | tee -a "evidence/$v-bench.log"
             done
@@ -67,18 +71,18 @@ jobs:
           import pathlib, statistics
           root=pathlib.Path('evidence')
           data={}
-          for v in ('baseline','A','B'):
+          for v in ('baseline','A','B','C'):
               data[v]={}
               for l in (root/f'{v}-bench.log').read_text().splitlines():
                   if not l.startswith('BENCH '): continue
                   _,ty,mode,ns,*_=l.split()
                   data[v].setdefault((ty,mode),[]).append(float(ns.split('=')[1]))
-          lines=['| type | workload | baseline ns | A ns | B ns | A change | B change |','|---|---|---:|---:|---:|---:|---:|']
+          lines=['| type | workload | baseline ns | A ns | B ns | C ns | A change | B change | C change |','|---|---|---:|---:|---:|---:|---:|---:|---:|']
           for key,base in data['baseline'].items():
-              b,a,c=[statistics.median(data[v][key]) for v in ('baseline','A','B')]
-              lines.append(f'| {key[0]} | {key[1]} | {b:.2f} | {a:.2f} | {c:.2f} | {(a/b-1)*100:+.1f}% | {(c/b-1)*100:+.1f}% |')
+              b,a,c,d=[statistics.median(data[v][key]) for v in ('baseline','A','B','C')]
+              lines.append(f'| {key[0]} | {key[1]} | {b:.2f} | {a:.2f} | {c:.2f} | {d:.2f} | {(a/b-1)*100:+.1f}% | {(c/b-1)*100:+.1f}% | {(d/b-1)*100:+.1f}% |')
           for v in data:
-              lines += ['',f'### {v}','```']+[l for l in (root/f'{v}-correct.log').read_text().splitlines() if l.startswith('CORRECT ')]+['```']
+              lines += ['',f'### {v}','```']+[l for l in (root/f'{v}-correct.log').read_text().splitlines() if l.startswith('CORRECT ')]+['```','Boundary sweep','```']+[l for l in (root/f'{v}-boundary.log').read_text().splitlines() if l.startswith('CORRECT ')]+['```']
           import os
           with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write('\n'.join(lines)+'\n')
           print('\n'.join(lines))
