@@ -1,0 +1,64 @@
+diff --git a/core/unit_test/TestComplex.hpp b/core/unit_test/TestComplex.hpp
+--- a/core/unit_test/TestComplex.hpp
++++ b/core/unit_test/TestComplex.hpp
+@@ -26,3 +26,5 @@
+ #endif
+ #include <complex>
++#include <cmath>
++#include <limits>
+ #include <sstream>
+@@ -402,3 +404,54 @@
+ }
+ 
++template <class RealType, class ExecSpace>
++void test_complex_inverse_hyperbolic_sine() {
++  using complex_type = Kokkos::complex<RealType>;
++  const RealType eps = std::numeric_limits<RealType>::epsilon();
++  const RealType large = std::numeric_limits<RealType>::max() / RealType(4);
++  const RealType tiny = eps / RealType(8);
++  const complex_type cases[] = {
++      {-RealType(2), RealType(0)}, {-RealType(2), RealType(0.5)},
++      {-RealType(2), -RealType(0.5)}, {RealType(0), -RealType(2)},
++      {-RealType(0), RealType(2)}, {large, large / RealType(2)},
++      {-large, RealType(0)}, {tiny, -tiny},
++      {RealType(1) / RealType(32), RealType(0.5)},
++      {RealType(32), RealType(2)}};
++  constexpr int n = sizeof(cases) / sizeof(cases[0]);
++  Kokkos::View<complex_type *, ExecSpace> input("asinh input", n);
++  Kokkos::View<complex_type **, ExecSpace> result("asinh result", n, 2);
++  auto host_input = Kokkos::create_mirror_view(input);
++  for (int i = 0; i < n; ++i) host_input(i) = cases[i];
++  Kokkos::deep_copy(input, host_input);
++  Kokkos::parallel_for(
++      Kokkos::RangePolicy<ExecSpace>(0, n), KOKKOS_LAMBDA(int i) {
++        result(i, 0) = Kokkos::asinh(input(i));
++        result(i, 1) = Kokkos::asin(input(i));
++      });
++  auto host_result =
++      Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, result);
++  for (int i = 0; i < n; ++i) {
++    const std::complex<RealType> z(cases[i].real(), cases[i].imag());
++    for (int f = 0; f < 2; ++f) {
++      const auto expected = f == 0 ? std::asinh(z) : std::asin(z);
++      const auto actual = host_result(i, f);
++      SCOPED_TRACE(::testing::Message() << "input " << z << ", function " << f);
++      EXPECT_TRUE(std::isfinite(actual.real()));
++      EXPECT_TRUE(std::isfinite(actual.imag()));
++      EXPECT_NEAR(actual.real(), expected.real(),
++                  RealType(64) * eps * std::abs(expected.real()));
++      EXPECT_NEAR(actual.imag(), expected.imag(),
++                  RealType(64) * eps * std::abs(expected.imag()));
++      if (expected.real() == RealType(0))
++        EXPECT_EQ(std::signbit(actual.real()), std::signbit(expected.real()));
++      if (expected.imag() == RealType(0))
++        EXPECT_EQ(std::signbit(actual.imag()), std::signbit(expected.imag()));
++    }
++  }
++}
++
++TEST(TEST_CATEGORY, complex_asinh_regression) {
++  test_complex_inverse_hyperbolic_sine<float, TEST_EXECSPACE>();
++  test_complex_inverse_hyperbolic_sine<double, TEST_EXECSPACE>();
++}
++
+ TEST(TEST_CATEGORY, complex_io) { testComplexIO(); }

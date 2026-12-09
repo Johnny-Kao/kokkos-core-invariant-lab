@@ -1,0 +1,114 @@
+name: K10 W2 Research Closeout
+on:
+  push:
+    branches: [research/k10-complex-asinh-20261210]
+    paths: ['research/k10-closeout/**', '.github/workflows/k10-closeout.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {compiler: g++, backend: Serial}
+          - {compiler: g++, backend: OpenMP}
+          - {compiler: clang++, backend: Serial}
+    env:
+      OMP_NUM_THREADS: "4"
+      OMP_PROC_BIND: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kokkos/kokkos
+          ref: 839e636eee6ba3b8cf03d9107cce4eccf0bed9d9
+          path: kokkos-source
+          persist-credentials: false
+      - name: Build native library once
+        run: |
+          cmake -S kokkos-source -B build/kokkos -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install" -DKokkos_ENABLE_SERIAL=ON -DKokkos_ENABLE_OPENMP=${{ matrix.backend == 'OpenMP' && 'ON' || 'OFF' }} -DKokkos_ENABLE_TESTS=OFF -DKokkos_ENABLE_EXAMPLES=OFF
+          cmake --build build/kokkos --parallel 4
+          cmake --install build/kokkos
+      - name: Native regression RED and GREEN
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git -C kokkos-source apply --check ../research/k10-closeout/native-test.patch
+          git -C kokkos-source apply ../research/k10-closeout/native-test.patch
+          header=$(find "$GITHUB_WORKSPACE/install" -name Kokkos_Complex.hpp -type f)
+          test -f "$header"
+          for v in baseline W2; do
+            if [ "$v" = W2 ]; then
+              git -C kokkos-source apply --check ../research/k10-followup/asinh-W2.patch
+              git -C kokkos-source apply ../research/k10-followup/asinh-W2.patch
+            fi
+            cp kokkos-source/core/src/Kokkos_Complex.hpp "$header"
+            cmake -S research/k10-closeout/native -B "build/$v" -DUPSTREAM="$GITHUB_WORKSPACE/kokkos-source" -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+            cmake --build "build/$v" --parallel 4
+            if [ "$v" = baseline ]; then
+              "build/$v/complex_native" --gtest_filter=-*.complex_asinh_regression | tee evidence/baseline-existing.log
+              set +e
+              "build/$v/complex_native" --gtest_filter=*.complex_asinh_regression >evidence/baseline-red.log 2>&1
+              rc=$?
+              set -e
+              cat evidence/baseline-red.log
+              test "$rc" -eq 1
+              grep -F '[  FAILED  ] complex_native.complex_asinh_regression' evidence/baseline-red.log
+            else
+              "build/$v/complex_native" | tee evidence/W2-green.log
+              grep -F '[       OK ] complex_native.complex_asinh_regression' evidence/W2-green.log
+            fi
+          done
+          git -C kokkos-source diff --check
+      - name: Format candidate with upstream clang-format 16
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          sudo apt-get update -qq
+          sudo apt-get install -y clang-format-16
+          clang-format-16 --version
+          clang-format-16 -i kokkos-source/core/src/Kokkos_Complex.hpp kokkos-source/core/unit_test/TestComplex.hpp
+          git -C kokkos-source diff --check
+          git -C kokkos-source diff -- core/src/Kokkos_Complex.hpp >evidence/formatted-production.patch
+          git -C kokkos-source diff -- core/unit_test/TestComplex.hpp >evidence/formatted-native-test.patch
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-${{ matrix.compiler == 'g++' && 'gcc' || 'clang' }}-${{ matrix.backend }}
+          path: evidence/
+  cuda-compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kokkos/kokkos
+          ref: 839e636eee6ba3b8cf03d9107cce4eccf0bed9d9
+          path: kokkos-source
+          persist-credentials: false
+      - name: Compile W2 for CUDA (no GPU execution)
+        run: |
+          set -euo pipefail
+          git -C kokkos-source apply --check ../research/k10-followup/asinh-W2.patch
+          git -C kokkos-source apply ../research/k10-followup/asinh-W2.patch
+          docker run --rm -v "$GITHUB_WORKSPACE:/work" -w /work nvidia/cuda:12.9.1-devel-ubuntu24.04 bash -ec '
+            apt-get update -qq
+            apt-get install -y -qq cmake g++ git
+            nvcc --version
+            cmake -S kokkos-source -B build/cuda -DCMAKE_CXX_COMPILER=/work/kokkos-source/bin/nvcc_wrapper -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/work/install-cuda -DKokkos_ENABLE_CUDA=ON -DKokkos_ARCH_AMPERE80=ON -DKokkos_ENABLE_SERIAL=ON -DKokkos_ENABLE_TESTS=OFF -DKokkos_ENABLE_EXAMPLES=OFF
+            cmake --build build/cuda --parallel 4
+            cmake --install build/cuda
+            cmake -S research/k10-closeout/cuda -B build/cuda-probe -DCMAKE_CXX_COMPILER=/work/kokkos-source/bin/nvcc_wrapper -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/work/install-cuda
+            cmake --build build/cuda-probe --parallel 4
+            echo CUDA_DEVICE_COMPILE_PASS
+          '

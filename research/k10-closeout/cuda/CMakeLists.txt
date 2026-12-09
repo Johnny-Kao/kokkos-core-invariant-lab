@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.25)
+project(K10Cuda LANGUAGES CXX)
+find_package(Kokkos CONFIG REQUIRED)
+add_executable(cuda_probe probe.cpp)
+target_link_libraries(cuda_probe PRIVATE Kokkos::kokkos)
