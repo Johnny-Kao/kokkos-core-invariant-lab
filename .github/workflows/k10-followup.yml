@@ -1,0 +1,91 @@
+name: K10 Asinh Correctness and Paired Performance
+on:
+  push:
+    branches: [research/k10-complex-asinh-20261210]
+    paths: ['research/k10-followup/**', '.github/workflows/k10-followup.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [Serial, OpenMP]
+    env:
+      OMP_NUM_THREADS: "4"
+      OMP_PROC_BIND: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kokkos/kokkos
+          ref: 839e636eee6ba3b8cf03d9107cce4eccf0bed9d9
+          path: kokkos-source
+          persist-credentials: false
+      - name: Build native library once
+        run: |
+          cmake -S kokkos-source -B build/kokkos -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install" -DKokkos_ENABLE_SERIAL=ON -DKokkos_ENABLE_OPENMP=${{ matrix.backend == 'OpenMP' && 'ON' || 'OFF' }} -DKokkos_ENABLE_TESTS=OFF -DKokkos_ENABLE_EXAMPLES=OFF
+          cmake --build build/kokkos --parallel 4
+          cmake --install build/kokkos
+      - name: Compile three variants against identical library
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          header=$(find "$GITHUB_WORKSPACE/install" -name Kokkos_Complex.hpp -type f)
+          test -f "$header"
+          for v in baseline A B; do
+            git -C kokkos-source restore core/src/Kokkos_Complex.hpp
+            case "$v" in
+              A) git -C kokkos-source apply --check ../research/k10/asinh-candidate.patch
+                 git -C kokkos-source apply ../research/k10/asinh-candidate.patch ;;
+              B) git -C kokkos-source apply --check ../research/k10-followup/asinh-b.patch
+                 git -C kokkos-source apply ../research/k10-followup/asinh-b.patch ;;
+            esac
+            git -C kokkos-source diff --check
+            cp kokkos-source/core/src/Kokkos_Complex.hpp "$header"
+            cmake -S research/k10-followup -B "build/$v" -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+            cmake --build "build/$v" --parallel 4
+            "build/$v/k10_followup" correct >"evidence/$v-correct.log"
+            grep '^CORRECT ' "evidence/$v-correct.log"
+          done
+      - name: Paired benchmarks in alternating order
+        run: |
+          set -euo pipefail
+          for order in 'baseline A B' 'B A baseline'; do
+            for v in $order; do
+              "build/$v/k10_followup" bench | tee -a "evidence/$v-bench.log"
+            done
+          done
+      - name: Record comparison
+        run: |
+          python3 - <<'PY'
+          import pathlib, statistics
+          root=pathlib.Path('evidence')
+          data={}
+          for v in ('baseline','A','B'):
+              data[v]={}
+              for l in (root/f'{v}-bench.log').read_text().splitlines():
+                  if not l.startswith('BENCH '): continue
+                  _,ty,mode,ns,*_=l.split()
+                  data[v].setdefault((ty,mode),[]).append(float(ns.split('=')[1]))
+          lines=['| type | workload | baseline ns | A ns | B ns | A change | B change |','|---|---|---:|---:|---:|---:|---:|']
+          for key,base in data['baseline'].items():
+              b,a,c=[statistics.median(data[v][key]) for v in ('baseline','A','B')]
+              lines.append(f'| {key[0]} | {key[1]} | {b:.2f} | {a:.2f} | {c:.2f} | {(a/b-1)*100:+.1f}% | {(c/b-1)*100:+.1f}% |')
+          for v in data:
+              lines += ['',f'### {v}','```']+[l for l in (root/f'{v}-correct.log').read_text().splitlines() if l.startswith('CORRECT ')]+['```']
+          import os
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write('\n'.join(lines)+'\n')
+          print('\n'.join(lines))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: k10-paired-${{ matrix.backend }}
+          path: evidence/
+          if-no-files-found: warn

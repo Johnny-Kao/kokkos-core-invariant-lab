@@ -1,0 +1,42 @@
+diff --git a/core/src/Kokkos_Complex.hpp b/core/src/Kokkos_Complex.hpp
+--- a/core/src/Kokkos_Complex.hpp
++++ b/core/src/Kokkos_Complex.hpp
+@@ -723,5 +723,37 @@
+ template <class RealType>
+ KOKKOS_INLINE_FUNCTION Kokkos::complex<RealType> asinh(
+     const complex<RealType>& x) {
+-  return log(x + sqrt(x * x + RealType(1.0)));
++  using T = RealType;
++  const T a = fabs(x.real()), b = fabs(x.imag());
++  // Finite-input candidate; nonfinite behavior remains a separate audit.
++  if (!isfinite(a) || !isfinite(b))
++    return log(x + sqrt(x * x + T(1)));
++  if (b == T(0)) return {Kokkos::asinh(x.real()), x.imag()};
++  if (a == T(0)) {
++    if (b <= T(1)) return {x.real(), Kokkos::asin(x.imag())};
++    return {copysign(Kokkos::acosh(b), x.real()),
++            copysign(Kokkos::acos(T(0)), x.imag())};
++  }
++  const T small = sqrt(Kokkos::Experimental::epsilon_v<T>) / T(2);
++  const T m = a > b ? a : b;
++  if (m < small) return x;
++  if (m > T(1) / small) {
++    const T n = a > b ? b : a;
++    const T ratio = n / m;
++    const T re = log(m) + log(T(2)) + T(0.5) * log1p(ratio * ratio);
++    return {copysign(re, x.real()), copysign(atan2(b, a), x.imag())};
++  }
++  // A=(hypot(a,b+1)+hypot(a,b-1))/2.
++  // Compute square roots of the small differences A-1 and A-b
++  // without subtracting nearly equal values or squaring tiny a.
++  const T p = b + T(1), q = fabs(b - T(1));
++  const T rp = hypot(a, p), rm = hypot(a, q);
++  const T A = rp / T(2) + rm / T(2);
++  const T s1 = a / sqrt(rp + p) / sqrt(T(2));
++  const T s2 = a / sqrt(rm + q) / sqrt(T(2));
++  const T s = hypot(s1, s2);
++  const T d1 = hypot(s, sqrt(b > T(1) ? b - T(1) : T(0)));
++  const T db = hypot(s, sqrt(b < T(1) ? T(1) - b : T(0)));
++  return {copysign(Kokkos::asinh(d1 * sqrt(A + T(1))), x.real()),
++          copysign(atan2(b, db * sqrt(A + b)), x.imag())};
+ }
