@@ -1,0 +1,104 @@
+name: K10 W2 Final Research Audit
+on:
+  push:
+    branches: [research/k10-complex-asinh-20261210]
+    paths: ['research/k10-w2-audit/**', '.github/workflows/k10-w2-audit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {compiler: g++, backend: Serial}
+          - {compiler: g++, backend: OpenMP}
+          - {compiler: clang++, backend: Serial}
+    env:
+      OMP_NUM_THREADS: "4"
+      OMP_PROC_BIND: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kokkos/kokkos
+          ref: 839e636eee6ba3b8cf03d9107cce4eccf0bed9d9
+          path: kokkos-source
+          persist-credentials: false
+      - name: Build native library
+        run: |
+          cmake -S kokkos-source -B build/kokkos -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install" -DKokkos_ENABLE_SERIAL=ON -DKokkos_ENABLE_OPENMP=${{ matrix.backend == 'OpenMP' && 'ON' || 'OFF' }} -DKokkos_ENABLE_TESTS=OFF -DKokkos_ENABLE_EXAMPLES=OFF
+          cmake --build build/kokkos --parallel 4
+          cmake --install build/kokkos
+      - name: Audit original, B and W2
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          header=$(find "$GITHUB_WORKSPACE/install" -name Kokkos_Complex.hpp -type f)
+          test -f "$header"
+          for v in baseline B W2; do
+            git -C kokkos-source restore core/src/Kokkos_Complex.hpp
+            case "$v" in
+              B) git -C kokkos-source apply --check ../research/k10-followup/asinh-b.patch
+                 git -C kokkos-source apply ../research/k10-followup/asinh-b.patch ;;
+              W2) git -C kokkos-source apply --check ../research/k10-followup/asinh-W2.patch
+                  git -C kokkos-source apply ../research/k10-followup/asinh-W2.patch ;;
+            esac
+            git -C kokkos-source diff --check
+            cp kokkos-source/core/src/Kokkos_Complex.hpp "$header"
+            cmake -S research/k10-w2-audit -B "build/$v" -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+            cmake --build "build/$v" --parallel 4
+            "build/$v/audit" >"evidence/$v-audit.log"
+            "build/$v/benchmark" stress >"evidence/$v-stress.log"
+            grep '^CORRECT ' "evidence/$v-stress.log"
+          done
+      - name: Paired timings
+        run: |
+          set -euo pipefail
+          for order in 'baseline B W2' 'W2 B baseline'; do
+            for v in $order; do
+              "build/$v/benchmark" bench | tee -a "evidence/$v-bench.log"
+            done
+          done
+      - name: Summarize audit
+        run: |
+          python3 - <<'PY'
+          import pathlib, statistics, os
+          p=pathlib.Path('evidence')
+          def lines(v,mode): return (p/f'{v}-{mode}.log').read_text().splitlines()
+          def special(v): return {tuple(l.split()[1:4]):l.split()[4:] for l in lines(v,'audit') if l.startswith('SPECIAL ')}
+          def fail(v): return {tuple(l.split()[1:4]) for l in lines(v,'stress') if l.startswith('FAIL ')}
+          a=special('baseline'); w=special('W2')
+          changes=[k for k in a if a[k]!=w[k]]
+          new=fail('W2')-fail('B')
+          out=[f'SPECIAL_OUTPUT_CHANGES_VS_BASELINE {len(changes)}',f'STRESS_NEW_VS_B {len(new)}']
+          for v in ('baseline','B','W2'):
+              out += [f'### {v}']+[l for l in lines(v,'audit') if l.startswith(('ACCURACY ','SPECIAL_SUMMARY ','ACOS_ISOLATION '))]+[l for l in lines(v,'stress') if l.startswith('CORRECT ')]
+          def bench(v):
+              d={}
+              for l in lines(v,'bench'):
+                  if l.startswith('BENCH '):
+                      _,ty,mode,ns,*_=l.split()
+                      d.setdefault((ty,mode),[]).append(float(ns.split('=')[1]))
+              return {k:statistics.median(s) for k,s in d.items()}
+          base,b,w2=map(bench,('baseline','B','W2'))
+          out+=['| type | workload | baseline | B | W2 | W2 change |','|---|---|---:|---:|---:|---:|']
+          for k,t in base.items(): out.append(f'| {k[0]} | {k[1]} | {t:.2f} | {b[k]:.2f} | {w2[k]:.2f} | {(w2[k]/t-1)*100:+.1f}% |')
+          print('\n'.join(out))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write('\n'.join(out)+'\n')
+          # Diagnostic criteria are explicit; the stricter accuracy bands and pre-existing special-value failures are reported, not hidden.
+          assert not changes, 'W2 changed nonfinite output vs upstream'
+          assert not new, 'W2 introduced stress failures vs B'
+          assert all('over128=0 ' in l for l in lines('W2','audit') if l.startswith('ACCURACY ') and l.split()[2] in ('asinh','asin'))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: w2-audit-${{ matrix.compiler == 'g++' && 'gcc' || 'clang' }}-${{ matrix.backend }}
+          path: evidence/
+          if-no-files-found: warn

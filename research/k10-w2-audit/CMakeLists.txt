@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.25)
+project(K10W2Audit LANGUAGES CXX)
+find_package(Kokkos CONFIG REQUIRED)
+foreach(t audit benchmark)
+  add_executable(${t} ${t}.cpp)
+  target_link_libraries(${t} PRIVATE Kokkos::kokkos)
+  target_compile_features(${t} PRIVATE cxx_std_20)
+endforeach()
