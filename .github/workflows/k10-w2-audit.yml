@@ -74,9 +74,23 @@ jobs:
           def special(v): return {tuple(l.split()[1:4]):l.split()[4:] for l in lines(v,'audit') if l.startswith('SPECIAL ')}
           def fail(v): return {tuple(l.split()[1:4]) for l in lines(v,'stress') if l.startswith('FAIL ')}
           a=special('baseline'); w=special('W2')
-          changes=[k for k in a if a[k]!=w[k]]
+          # NaN sign is not part of the complex mathematical result.
+          # Preserve finite values, signed zeros and signed infinities exactly.
+          def semantic(fields):
+              cls,reference,actual,*expected=fields
+              components=actual.removeprefix('actual=').split(',')
+              return cls,tuple('nan' if x.lower() in ('nan','-nan','+nan') else x for x in components)
+          assert semantic(['NN','ref=NN','actual=nan,-nan'])==semantic(['NN','ref=NN','actual=-nan,nan'])
+          assert semantic(['zN','ref=zN','actual=0,nan'])!=semantic(['ZN','ref=zN','actual=-0,nan'])
+          assert semantic(['iN','ref=iN','actual=inf,nan'])!=semantic(['IN','ref=iN','actual=-inf,nan'])
+          assert semantic(['fN','ref=fN','actual=1,nan'])!=semantic(['fN','ref=fN','actual=2,nan'])
+          assert semantic(['NN','ref=NN','actual=nan,nan'])!=semantic(['Ni','ref=NN','actual=nan,inf'])
+          assert a.keys()==w.keys()
+          raw_changes=[k for k in a if a[k]!=w[k]]
+          changes=[k for k in a if semantic(a[k])!=semantic(w[k])]
           new=fail('W2')-fail('B')
-          out=[f'SPECIAL_OUTPUT_CHANGES_VS_BASELINE {len(changes)}',f'STRESS_NEW_VS_B {len(new)}']
+          out=[f'SPECIAL_RAW_TEXT_CHANGES {len(raw_changes)}',f'SPECIAL_OUTPUT_CHANGES_VS_BASELINE {len(changes)}',f'STRESS_NEW_VS_B {len(new)}']
+          out += [f'SPECIAL_SEMANTIC_DIFF {k} baseline={a[k]} W2={w[k]}' for k in changes]
           for v in ('baseline','B','W2'):
               out += [f'### {v}']+[l for l in lines(v,'audit') if l.startswith(('ACCURACY ','SPECIAL_SUMMARY ','ACOS_ISOLATION '))]+[l for l in lines(v,'stress') if l.startswith('CORRECT ')]
           def bench(v):
