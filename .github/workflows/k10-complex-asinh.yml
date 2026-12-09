@@ -1,0 +1,64 @@
+name: K10 Complex Asinh RED GREEN
+on:
+  push:
+    branches: [research/k10-complex-asinh-20261210]
+    paths:
+      - 'research/k10/**'
+      - '.github/workflows/k10-complex-asinh.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    name: ${{ matrix.backend }} / ${{ matrix.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [Serial, OpenMP]
+        variant: [baseline, candidate]
+    env:
+      OMP_NUM_THREADS: "4"
+      OMP_PROC_BIND: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kokkos/kokkos
+          ref: 839e636eee6ba3b8cf03d9107cce4eccf0bed9d9
+          path: kokkos-source
+          persist-credentials: false
+      - name: Apply candidate only
+        if: matrix.variant == 'candidate'
+        run: |
+          git -C kokkos-source apply --check ../research/k10/asinh-candidate.patch
+          git -C kokkos-source apply ../research/k10/asinh-candidate.patch
+          git -C kokkos-source diff --check
+          git -C kokkos-source diff --stat
+      - name: Build native Kokkos
+        run: |
+          set -euo pipefail
+          cmake -S kokkos-source -B build/kokkos \
+            -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install" \
+            -DKokkos_ENABLE_SERIAL=ON \
+            -DKokkos_ENABLE_OPENMP=${{ matrix.backend == 'OpenMP' && 'ON' || 'OFF' }} \
+            -DKokkos_ENABLE_TESTS=OFF -DKokkos_ENABLE_EXAMPLES=OFF
+          cmake --build build/kokkos --parallel 4
+          cmake --install build/kokkos
+      - name: Build and run native oracle probe
+        run: |
+          set -euo pipefail
+          cmake -S research/k10 -B build/k10 -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+          cmake --build build/k10 --parallel 4
+          ./build/k10/k10_asinh "${{ matrix.variant }}" | tee k10-results.log
+      - name: Upload numeric evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k10-${{ matrix.backend }}-${{ matrix.variant }}
+          path: k10-results.log
+          if-no-files-found: warn

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.25)
+project(K10ComplexAsinh LANGUAGES CXX)
+find_package(Kokkos CONFIG REQUIRED)
+add_executable(k10_asinh asinh.cpp)
+target_link_libraries(k10_asinh PRIVATE Kokkos::kokkos)
+target_compile_features(k10_asinh PRIVATE cxx_std_20)

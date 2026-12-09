@@ -1,0 +1,18 @@
+diff --git a/core/src/Kokkos_Complex.hpp b/core/src/Kokkos_Complex.hpp
+--- a/core/src/Kokkos_Complex.hpp
++++ b/core/src/Kokkos_Complex.hpp
+@@ -723,5 +723,14 @@
+ template <class RealType>
+ KOKKOS_INLINE_FUNCTION Kokkos::complex<RealType> asinh(
+     const complex<RealType>& x) {
++  // The real-axis scalar implementation avoids cancellation and overflow.
++  if (x.imag() == RealType()) {
++    return complex<RealType>(Kokkos::asinh(x.real()), x.imag());
++  }
++  // Reflect the left half-plane to avoid cancellation in x + sqrt(x*x+1).
++  if (x.real() < RealType()) {
++    const complex<RealType> y(-x.real(), -x.imag());
++    return -log(y + sqrt(y * y + RealType(1.0)));
++  }
+   return log(x + sqrt(x * x + RealType(1.0)));
+ }
