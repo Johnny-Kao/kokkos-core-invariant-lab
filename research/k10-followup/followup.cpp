@@ -42,6 +42,13 @@ template<class T> void correctness(bool boundary=false) {
         std::nextafter(hi,T(0)),hi,std::nextafter(hi,inf),T(0.25),T(1),T(2)};
     for(T x:points) for(T y:points) for(int sx:{-1,1}) for(int sy:{-1,1})
       in.emplace_back(T(sx)*x,T(sy)*y);
+    // Sweep the additional triangular guard's a+b=8 boundary.
+    for(int j=1;j<32;++j) {
+      T x=T(j)/T(4), y=T(8)-x;
+      for(T z:{std::nextafter(y,T(0)),y,std::nextafter(y,inf)})
+        for(int sx:{-1,1}) for(int sy:{-1,1})
+          in.emplace_back(T(sx)*x,T(sy)*z);
+    }
     std::mt19937 rng(9821);
     std::uniform_real_distribution<T> mag(lo,hi);
     for(int k=0;k<4096;++k)
@@ -80,12 +87,19 @@ template<class T> void benchmark(const std::string& mode) {
   constexpr int n=1<<19;
   Kokkos::View<Z*,typename Exec::memory_space> input("benchmark",n);
   auto h=Kokkos::create_mirror_view(input);
+  std::mt19937 selector(20261210);
+  int fallback_percent=mode=="fallback01"?1:mode=="fallback10"?10:mode=="fallback50"?50:mode=="fallback100"?100:0;
   for(int k=0;k<n;++k) {
     T a=T(0.25)+T((k*17)%1024)/T(256), b=T(0.25)+T((k*31)%512)/T(256);
     if(k&1) a=-a; if(k&2) b=-b;
     if(mode=="real") b=T(0);
     else if(mode=="mixed" && (k%8==0)) b=T(0);
     else if(mode=="branch") { a=(k&1)?T(-0.0):T(0); b=(k&2)?T(-2):T(2); }
+    if(fallback_percent && int(selector()%100)<fallback_percent) {
+      // Moderate, finite inputs outside both guards; no overflow in baseline.
+      if(k&1) a=std::copysign(T(0.0625),a);
+      else b=std::copysign(T(12),b);
+    }
     h(k)=Z(a,b);
   }
   Kokkos::deep_copy(input,h);
@@ -113,7 +127,7 @@ int main(int argc,char** argv){
   if(argc==2 && std::string(argv[1])=="correct") {correctness<float>();correctness<double>();}
   else if(argc==2 && std::string(argv[1])=="boundary") {correctness<float>(true);correctness<double>(true);}
   else if(argc==2 && std::string(argv[1])=="bench") {
-    for(auto mode:{"complex","real","mixed","branch"}){benchmark<float>(mode);benchmark<double>(mode);}
+    for(auto mode:{"complex","real","mixed","branch","fallback01","fallback10","fallback50","fallback100"}){benchmark<float>(mode);benchmark<double>(mode);}
   } else { Kokkos::finalize(); return 2; }
   Kokkos::finalize();
 }

@@ -1,0 +1,3 @@
+# Low-maintenance adaptive asinh experiment
+
+C2a: early finite real-axis path. C2b: first-quadrant symmetry and copysign instead of a left-half-plane branch. C2c: a+b <= 8 replaces two upper bounds with a conservative triangular guard; coverage is narrower. C2d: combine all three. No bit-level tricks or backend-specific code. Compare against baseline, A, B, and C on identical runners. Keep per-case new failures relative to B separate from existing acos failures; this is diagnostic, not a promotion gate. Fallback workloads use seeded moderate inputs outside both guards at nominal 1/10/50/100% ratios. The 5% regression target is exploratory, not an upstream requirement. Nonfinite and GPU verification remain out of scope for this CPU experiment.
