@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.25)
+project(FixmeProbe LANGUAGES CXX)
+find_package(Kokkos CONFIG REQUIRED)
+add_executable(f01 f01.cpp)
+target_link_libraries(f01 PRIVATE Kokkos::kokkos)
+add_executable(f02 f02.cpp)
+target_link_libraries(f02 PRIVATE Kokkos::kokkos)

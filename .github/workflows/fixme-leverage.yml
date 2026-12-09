@@ -1,0 +1,115 @@
+name: Kokkos FIXME F01 F02 decision probes
+on:
+  push:
+    branches: [research/fixme-leverage-20261210]
+    paths: ['research/fixme-leverage/**','.github/workflows/fixme-leverage.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {task: f01, compiler: g++, bounds: 'ON'}
+          - {task: f01, compiler: clang++, bounds: 'ON'}
+          - {task: f02, compiler: g++, bounds: 'OFF'}
+    env:
+      OMP_NUM_THREADS: "4"
+      OMP_PROC_BIND: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kokkos/kokkos
+          ref: 839e636eee6ba3b8cf03d9107cce4eccf0bed9d9
+          path: kokkos-source
+          persist-credentials: false
+      - name: Build Kokkos once
+        run: |
+          set -euo pipefail
+          cmake -S kokkos-source -B build/kokkos -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install" -DKokkos_ENABLE_SERIAL=ON -DKokkos_ENABLE_OPENMP=${{ matrix.task == 'f02' && 'ON' || 'OFF' }} -DKokkos_ENABLE_DEBUG_BOUNDS_CHECK=${{ matrix.bounds }} -DKokkos_ENABLE_TESTS=OFF -DKokkos_ENABLE_EXAMPLES=OFF
+          cmake --build build/kokkos --parallel 4
+          cmake --install build/kokkos
+          mkdir -p evidence
+      - name: F01 paired builds and check preservation
+        if: matrix.task == 'f01'
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          for mode in Debug Release; do
+            for order in 'baseline extents' 'extents baseline'; do
+              for v in $order; do
+                git -C kokkos-source restore core/src/View/Kokkos_ViewTraits.hpp core/src/Kokkos_View.hpp
+                if [ "$v" = extents ]; then python3 research/fixme-leverage/f01_transform.py; fi
+                for h in Kokkos_ViewTraits.hpp Kokkos_View.hpp; do
+                  src=$(find kokkos-source/core/src -name "$h" -type f)
+                  dst=$(find install -name "$h" -type f)
+                  test -f "$src" && test -f "$dst"
+                  cp "$src" "$dst"
+                done
+                b="build/${mode}-${v}"
+                cmake -S research/fixme-leverage -B "$b" -DCMAKE_BUILD_TYPE="$mode" -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+                cmake --build "$b" --target clean
+                /usr/bin/time -f "F01_TIME $mode $v %e %M" -a -o evidence/f01.log cmake --build "$b" --target f01 --parallel 1
+                "$b/f01"
+                for case in bad-rank bad-static; do
+                  set +e
+                  "$b/f01" "$case" >"evidence/$mode-$v-$case.log" 2>&1
+                  rc=$?
+                  set -e
+                  test "$rc" -ne 0
+                  case "$case" in
+                    bad-rank) grep -F 'mismatched number of arguments' "evidence/$mode-$v-$case.log" ;;
+                    bad-static) grep -F 'does not match the compile-time extent' "evidence/$mode-$v-$case.log" ;;
+                  esac
+                done
+                obj="$b/CMakeFiles/f01.dir/f01.cpp.o"
+                sym=$(nm -C "$obj" | awk '/ [tTwW] / && /runtime_check_rank</ {n++} END {print n+0}')
+                echo "F01_OBJECT $mode $v $(stat -c %s "$obj") $sym" | tee -a evidence/f01.log
+              done
+            done
+          done
+          cat evidence/f01.log
+          python3 - <<'PY'
+          import statistics as s
+          from collections import defaultdict
+          d=defaultdict(list)
+          for l in open('evidence/f01.log'):
+              k,mode,v,*vals=l.split()
+              if k=='F01_TIME':d[mode,v].append(tuple(map(float,vals)))
+          for m in ('Debug','Release'):
+              a,b=[[s.median(x[i] for x in d[m,v]) for i in (0,1)] for v in ('baseline','extents')]
+              print(f'F01_SUMMARY {m} baseline_s={a[0]} candidate_s={b[0]} elapsed_change={(b[0]/a[0]-1)*100:+.2f}% peak_RSS_change={(b[1]/a[1]-1)*100:+.2f}%')
+          PY
+      - name: F02 native OpenMP unique probes
+        if: matrix.task == 'f02'
+        run: |
+          set -euo pipefail
+          cmake -S research/fixme-leverage -B build/probe -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install"
+          cmake --build build/probe --target f02 --parallel 4
+          build/probe/f02 | tee evidence/f02.log
+          python3 - <<'PY'
+          from collections import defaultdict
+          d=defaultdict(dict)
+          for l in open('evidence/f02.log'):
+              if l.startswith('F02 '):
+                  _,n,t,p,v,us=l.split()
+                  d[int(n),int(t),int(p)][int(v)]=float(us)
+          assert len(d)==6*3*4
+          for (n,t,p),v in d.items():
+              assert set(v)=={0,1,2}
+              if n>=1024:print(f'F02_SUMMARY n={n} team={t} pattern={p} baseline_us={v[0]:.3f} scratch_speedup={v[0]/v[1]:.3f} detect_speedup={v[0]/v[2]:.3f}')
+          print('F02_ALL_PREFIX_AND_COUNT_CHECKS_PASS')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.task }}-${{ matrix.compiler == 'g++' && 'gcc' || 'clang' }}
+          path: evidence/
+          if-no-files-found: warn
