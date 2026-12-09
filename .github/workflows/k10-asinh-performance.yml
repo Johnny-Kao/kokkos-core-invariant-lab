@@ -1,0 +1,75 @@
+name: K10 Asinh Paired Performance
+on:
+  push:
+    branches: [research/k10-complex-asinh-20261210]
+    paths:
+      - 'research/k10/bench.cpp'
+      - 'research/k10/compare_bench.py'
+      - '.github/workflows/k10-asinh-performance.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [Serial, OpenMP]
+    env:
+      OMP_NUM_THREADS: "4"
+      OMP_PROC_BIND: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kokkos/kokkos
+          ref: 839e636eee6ba3b8cf03d9107cce4eccf0bed9d9
+          path: kokkos-source
+          persist-credentials: false
+      - name: Build both versions with identical options
+        shell: bash
+        run: |
+          set -euo pipefail
+          for variant in baseline candidate; do
+            if [[ "$variant" == candidate ]]; then
+              git -C kokkos-source apply --check ../research/k10/asinh-candidate.patch
+              git -C kokkos-source apply ../research/k10/asinh-candidate.patch
+            fi
+            cmake -S kokkos-source -B "build/$variant" \
+              -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install/$variant" \
+              -DKokkos_ENABLE_SERIAL=ON \
+              -DKokkos_ENABLE_OPENMP=${{ matrix.backend == 'OpenMP' && 'ON' || 'OFF' }} \
+              -DKokkos_ENABLE_TESTS=OFF -DKokkos_ENABLE_EXAMPLES=OFF
+            cmake --build "build/$variant" --parallel 4
+            cmake --install "build/$variant"
+            cmake -S research/k10 -B "build/probe-$variant" \
+              -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install/$variant"
+            cmake --build "build/probe-$variant" --target k10_bench --parallel 4
+          done
+      - name: Interleaved paired measurements
+        shell: bash
+        run: |
+          set -euo pipefail
+          for kind in positive negative mixed real; do
+            for round in 1 2 3 4 5; do
+              variants="baseline candidate"
+              if ((round % 2 == 0)); then variants="candidate baseline"; fi
+              for variant in $variants; do
+                "./build/probe-$variant/k10_bench" "$kind" | tee -a "$variant.log"
+              done
+            done
+          done
+          python3 research/k10/compare_bench.py | tee "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-${{ matrix.backend }}
+          path: |
+            baseline.log
+            candidate.log
+            benchmark.json
