@@ -1,0 +1,59 @@
+name: F01 downstream native compile evidence
+on:
+  push:
+    branches: [research/fixme-leverage-20261210]
+    paths: ['research/f01-downstream/**','.github/workflows/f01-downstream.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {compiler: g++, label: gcc, bounds: 'ON'}
+          - {compiler: clang++, label: clang, bounds: 'ON'}
+          - {compiler: g++, label: gcc, bounds: 'OFF'}
+    env:
+      OMP_NUM_THREADS: "1"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kokkos/kokkos
+          ref: 839e636eee6ba3b8cf03d9107cce4eccf0bed9d9
+          path: kokkos-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: kokkos/kokkos-kernels
+          ref: 136d084d0ef0cf4fbc2c895609cb8add5c3d2884
+          path: kernels-source
+          persist-credentials: false
+      - name: Install pinned Kokkos
+        run: |
+          cmake -S kokkos-source -B build/kokkos -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install" -DKokkos_ENABLE_SERIAL=ON -DKokkos_ENABLE_OPENMP=OFF -DKokkos_ENABLE_DEBUG_BOUNDS_CHECK=${{ matrix.bounds }} -DKokkos_ENABLE_TESTS=OFF -DKokkos_ENABLE_EXAMPLES=OFF
+          cmake --build build/kokkos --parallel 4
+          cmake --install build/kokkos
+      - name: Configure real Kokkos Kernels build
+        run: |
+          mkdir -p evidence
+          cmake -S kernels-source -B build/kernels -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/install" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DKokkosKernels_ENABLE_EXAMPLES=ON -DKokkosKernels_ENABLE_TESTS=OFF -DKokkosKernels_ENABLE_PERFTESTS=OFF -DKokkosKernels_ADD_DEFAULT_ETI=ON -DKokkosKernels_ETI_ONLY=OFF 2>&1 | tee evidence/configure.log
+          test -s build/kernels/compile_commands.json
+          cp build/kernels/CMakeCache.txt evidence/kernels-CMakeCache.txt
+      - name: Paired actual downstream compilation
+        run: |
+          set -euo pipefail
+          python3 research/f01-downstream/measure.py | tee evidence/summary.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: f01-native-${{ matrix.label }}-bounds-${{ matrix.bounds }}
+          path: evidence/
+          if-no-files-found: warn
