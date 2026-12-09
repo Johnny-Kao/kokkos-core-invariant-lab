@@ -38,7 +38,7 @@ jobs:
           mkdir -p evidence
           header=$(find "$GITHUB_WORKSPACE/install" -name Kokkos_Complex.hpp -type f)
           test -f "$header"
-          for v in baseline A B C C2a C2b C2c C2d; do
+          for v in baseline B C2b W1 W2 S1 S2 WS; do
             git -C kokkos-source restore core/src/Kokkos_Complex.hpp
             case "$v" in
               A) git -C kokkos-source apply --check ../research/k10/asinh-candidate.patch
@@ -47,7 +47,7 @@ jobs:
                  git -C kokkos-source apply ../research/k10-followup/asinh-b.patch ;;
               C) git -C kokkos-source apply --check ../research/k10-followup/asinh-c.patch
                  git -C kokkos-source apply ../research/k10-followup/asinh-c.patch ;;
-              C2*) git -C kokkos-source apply --check "../research/k10-followup/asinh-$v.patch"
+              C2*|W*|S*) git -C kokkos-source apply --check "../research/k10-followup/asinh-$v.patch"
                    git -C kokkos-source apply "../research/k10-followup/asinh-$v.patch" ;;
             esac
             git -C kokkos-source diff --check
@@ -58,11 +58,13 @@ jobs:
             grep '^CORRECT ' "evidence/$v-correct.log"
             "build/$v/k10_followup" boundary >"evidence/$v-boundary.log"
             grep '^CORRECT ' "evidence/$v-boundary.log"
+            "build/$v/k10_followup" stress >"evidence/$v-stress.log"
+            grep '^CORRECT ' "evidence/$v-stress.log"
           done
       - name: Paired benchmarks in alternating order
         run: |
           set -euo pipefail
-          for order in 'baseline A B C C2a C2b C2c C2d' 'C2d C2c C2b C2a C B A baseline'; do
+          for order in 'baseline B C2b W1 W2 S1 S2 WS' 'WS S2 S1 W2 W1 C2b B baseline'; do
             for v in $order; do
               "build/$v/k10_followup" bench | tee -a "evidence/$v-bench.log"
             done
@@ -73,17 +75,17 @@ jobs:
           import pathlib, statistics
           root=pathlib.Path('evidence')
           data={}
-          variants=('baseline','A','B','C','C2a','C2b','C2c','C2d')
+          variants=('baseline','B','C2b','W1','W2','S1','S2','WS')
           for v in variants:
               data[v]={}
               for l in (root/f'{v}-bench.log').read_text().splitlines():
                   if not l.startswith('BENCH '): continue
                   _,ty,mode,ns,*_=l.split()
                   data[v].setdefault((ty,mode),[]).append(float(ns.split('=')[1]))
-          lines=['| type | workload | variant | ns/value | vs baseline | vs C |','|---|---|---|---:|---:|---:|']
+          lines=['| type | workload | variant | ns/value | vs baseline | vs C2b |','|---|---|---|---:|---:|---:|']
           for key in data['baseline']:
               b=statistics.median(data['baseline'][key])
-              c=statistics.median(data['C'][key])
+              c=statistics.median(data['C2b'][key])
               for v in variants:
                   t=statistics.median(data[v][key])
                   lines.append(f'| {key[0]} | {key[1]} | {v} | {t:.2f} | {(t/b-1)*100:+.1f}% | {(t/c-1)*100:+.1f}% |')
@@ -92,8 +94,9 @@ jobs:
           regressions=[]
           for v in variants:
               lines += ['',f'### {v}','```']+[l for l in (root/f'{v}-correct.log').read_text().splitlines() if l.startswith('CORRECT ')]+['```','Boundary sweep','```']+[l for l in (root/f'{v}-boundary.log').read_text().splitlines() if l.startswith('CORRECT ')]+['```']
-              if v.startswith('C2'):
-                  for mode in ('correct','boundary'):
+              lines += ['Stress sweep','```']+[l for l in (root/f'{v}-stress.log').read_text().splitlines() if l.startswith('CORRECT ')]+['```']
+              if v not in ('baseline','B'):
+                  for mode in ('correct','boundary','stress'):
                       new=failures(v,mode)-failures('B',mode)
                       lines.append(f'DIFF {v} {mode} new_vs_B={len(new)}')
                       if new: regressions.append((v,mode,len(new)))

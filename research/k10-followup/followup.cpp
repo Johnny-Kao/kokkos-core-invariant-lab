@@ -20,7 +20,7 @@ template<class T> bool close(T a,T b) {
   return std::abs(a-b)<=std::max(T(128)*std::numeric_limits<T>::epsilon()*std::abs(b),
                                 T(2)*std::numeric_limits<T>::denorm_min());
 }
-template<class T> void correctness(bool boundary=false) {
+template<class T> void correctness(bool boundary=false, bool stress=false) {
   using Z=Kokkos::complex<T>; using Exec=Kokkos::DefaultExecutionSpace;
   const T e=std::numeric_limits<T>::epsilon();
   const T huge=std::numeric_limits<T>::max()/T(4);
@@ -53,6 +53,28 @@ template<class T> void correctness(bool boundary=false) {
     std::uniform_real_distribution<T> mag(lo,hi);
     for(int k=0;k<4096;++k)
       in.emplace_back((k&1?-T(1):T(1))*mag(rng),(k&2?-T(1):T(1))*mag(rng));
+  }
+  if(stress) {
+    in.clear();
+    const T inf=std::numeric_limits<T>::infinity();
+    std::vector<T> bounds;
+    for(T x:{T(0.03125),T(0.0625),T(0.125),T(1),T(8),T(16),T(32)})
+      for(T y:{std::nextafter(x,T(0)),x,std::nextafter(x,inf)})
+        bounds.push_back(y);
+    for(T a:bounds) for(T b:bounds)
+      for(int sx:{-1,1}) for(int sy:{-1,1})
+        in.emplace_back(T(sx)*a,T(sy)*b);
+    std::mt19937 rng(20261210);
+    std::uniform_real_distribution<T> expo(T(-8),T(8));
+    std::uniform_real_distribution<T> fraction(T(0.5),T(1));
+    std::uniform_int_distribution<int> expfull(std::numeric_limits<T>::min_exponent-std::numeric_limits<T>::digits,
+                                               std::numeric_limits<T>::max_exponent-1);
+    for(int k=0;k<8192;++k) {
+      T a=std::exp2(expo(rng)), b=std::exp2(expo(rng));
+      if(k%4==0) { a=std::ldexp(fraction(rng),expfull(rng)); b=T(1)+T(k%3-1)*e; }
+      if(k%4==1) { a=std::ldexp(fraction(rng),expfull(rng)); b=std::ldexp(fraction(rng),expfull(rng)); }
+      in.emplace_back((k&1?-a:a),(k&2?-b:b));
+    }
   }
   Kokkos::View<Z*,typename Exec::memory_space> input("input",in.size());
   Kokkos::View<Z**,typename Exec::memory_space> output("output",in.size(),3);
@@ -100,6 +122,8 @@ template<class T> void benchmark(const std::string& mode) {
       if(k&1) a=std::copysign(T(0.0625),a);
       else b=std::copysign(T(12),b);
     }
+    if(mode=="wide") { a*=T(4); b*=T(4); }
+    if(mode=="nearaxis") a=std::copysign(T(0.03125)+T(k%128)/T(1024),a);
     h(k)=Z(a,b);
   }
   Kokkos::deep_copy(input,h);
@@ -126,8 +150,9 @@ int main(int argc,char** argv){
   std::cout<<std::setprecision(17);
   if(argc==2 && std::string(argv[1])=="correct") {correctness<float>();correctness<double>();}
   else if(argc==2 && std::string(argv[1])=="boundary") {correctness<float>(true);correctness<double>(true);}
+  else if(argc==2 && std::string(argv[1])=="stress") {correctness<float>(false,true);correctness<double>(false,true);}
   else if(argc==2 && std::string(argv[1])=="bench") {
-    for(auto mode:{"complex","real","mixed","branch","fallback01","fallback10","fallback50","fallback100"}){benchmark<float>(mode);benchmark<double>(mode);}
+    for(auto mode:{"complex","real","mixed","branch","fallback01","fallback10","fallback50","fallback100","wide","nearaxis"}){benchmark<float>(mode);benchmark<double>(mode);}
   } else { Kokkos::finalize(); return 2; }
   Kokkos::finalize();
 }
